@@ -7,8 +7,17 @@ from app.core.config import settings
 # (for example unit-test collection) even when the optional PostgreSQL driver
 # has not been installed yet. Production startup still fails clearly when a
 # database session is actually requested.
+def normalize_database_url(url: str) -> str:
+    """Normalize managed Postgres URLs to the installed psycopg v3 driver."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+
 try:
-    engine = create_engine(settings.database_url, pool_pre_ping=True)
+    engine = create_engine(normalize_database_url(settings.database_url), pool_pre_ping=True)
     SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     _engine_error = None
 except (ImportError, ModuleNotFoundError) as exc:

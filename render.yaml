@@ -1,0 +1,95 @@
+# Render infrastructure for the FastAPI + PostgreSQL/pgvector backend.
+# The Next.js UI is deployed separately from the /web directory on Vercel.
+services:
+  - type: web
+    name: research-intelligence-rag-api
+    runtime: docker
+    plan: standard
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile.api
+    dockerContext: .
+    autoDeployTrigger: commit
+    healthCheckPath: /ready
+    maxShutdownDelaySeconds: 120
+    disk:
+      name: rag-document-storage
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: research-rag-db
+          property: connectionString
+      - key: API_ACCESS_TOKEN
+        generateValue: true
+      - key: UPLOAD_TOKEN_SECRET
+        generateValue: true
+      - key: APP_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: gemini-4-hydrogen
+      - key: EMBEDDING_MODEL
+        value: gemini-embedding-2
+      - key: EMBEDDING_DIMENSION
+        value: "1536"
+      - key: GEMINI_FREE_TIER_MODE
+        value: "true"
+      - key: LLM_TIMEOUT_SECONDS
+        value: "45"
+      - key: LLM_MAX_ATTEMPTS
+        value: "2"
+      - key: ENABLE_RERANKER
+        value: "true"
+      - key: ENABLE_MULTI_QUERY
+        value: "false"
+      - key: ENABLE_COMPRESSION
+        value: "false"
+      - key: ENABLE_CITATION_AUDIT
+        value: "false"
+      - key: CHUNK_SIZE
+        value: "900"
+      - key: CHUNK_OVERLAP
+        value: "120"
+      - key: PARENT_SIZE
+        value: "1800"
+      - key: TOP_K_VECTOR
+        value: "12"
+      - key: TOP_K_BM25
+        value: "12"
+      - key: TOP_K_RERANK
+        value: "8"
+      - key: RETRIEVAL_CANDIDATE_K
+        value: "24"
+      - key: EMBEDDING_BATCH_SIZE
+        value: "32"
+      - key: MAX_UPLOAD_BYTES
+        value: "52428800"
+      - key: MAX_PAGES
+        value: "500"
+      - key: ENABLE_OCR
+        value: "false"
+      - key: OCR_MIN_CHARS
+        value: "80"
+      - key: OCR_MAX_PIXELS
+        value: "20000000"
+      - key: OCR_TIMEOUT_SECONDS
+        value: "30"
+      - key: DATA_DIR
+        value: /var/data/documents
+      - key: HF_HOME
+        value: /var/data/huggingface
+      - key: TOKENIZERS_PARALLELISM
+        value: "false"
+
+databases:
+  - name: research-rag-db
+    plan: basic-256mb
+    region: singapore
+    databaseName: research_rag
+    user: rag
+    postgresMajorVersion: "17"

@@ -80,7 +80,7 @@ Set `GEMINI_FREE_TIER_MODE=false` only when you deliberately want to re-enable a
 
 - BM25 is an in-process cache. It is suitable for a portfolio/small deployment; for very large corpora or multiple API workers, replace it with PostgreSQL full-text search or a dedicated search service.
 - PDF extraction is text-first. Tables, figures and equations are not yet reconstructed as multimodal structured objects.
-- Authentication, RBAC, multi-tenancy, object storage, distributed rate limiting and OpenTelemetry are not falsely advertised as implemented.
+- Full multi-user authentication, RBAC, multi-tenancy, object storage, distributed rate limiting and OpenTelemetry are not implemented. The hosted Next.js interface adds a single-workspace password gate and a server-side API token; the local Streamlit interface remains intended for local use.
 - Citation verification is deterministic for evidence spans and LLM-assisted for semantic claim support. The LLM audit is never the only check.
 
 ## Setup
@@ -275,3 +275,8 @@ pytest -q
 ```
 
 GitHub Actions runs the same dependency installation and test command on pushes and pull requests. The local test suite includes mocked provider tests; a passing test suite does not replace a live Docker/PostgreSQL/Gemini end-to-end run or a labelled retrieval benchmark.
+
+
+## Public deployment
+
+The repository includes a Next.js frontend under `web/` for Vercel and a Render Blueprint (`render.yaml`) for the Docker FastAPI + pgvector backend. See [DEPLOYMENT.md](DEPLOYMENT.md) before creating cloud resources.

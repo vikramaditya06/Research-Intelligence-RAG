@@ -2,6 +2,11 @@
 __pycache__/
 *.pyc
 .env
+.env.*
+!.env.example
+web/.env
+web/.env.*
+!web/.env.example
 .pytest_cache/
 .streamlit/
 data/documents/*
@@ -9,14 +14,9 @@ data/documents/*
 *.tmp
 *.log
 
-# Additional protection for credentials and local files
-.env.*
-!.env.example
-*.pem
-*.key
-*.p12
-*.pfx
-*.sqlite
-*.sqlite3
-*.db
-*.log
+# Next.js / Vercel frontend
+web/node_modules/
+web/.next/
+web/.vercel/
+web/out/
+web/coverage/

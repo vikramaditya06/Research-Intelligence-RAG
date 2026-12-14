@@ -1,6 +1,8 @@
 .git
 .gitignore
 .env
+.env.*
+!.env.example
 .venv
 __pycache__
 .pytest_cache
@@ -8,3 +10,6 @@ __pycache__
 *.log
 data/documents/*
 !data/documents/.gitkeep
+
+# Vercel / Next.js frontend is deployed separately
+web/

@@ -6,6 +6,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://rag:rag@localhost:5432/research_rag"
     openai_api_key: str = ""
     gemini_api_key: str = ""
+    api_access_token: str = ""  # Server-to-server token for protected API routes.
+    upload_token_secret: str = ""  # Shared HMAC secret for short-lived browser-to-API uploads.
+    web_origin: str = ""  # Exact production Vercel origin allowed to upload directly.
+    app_env: str = "development"
     openai_base_url: str | None = None
     llm_model: str = "gemini-4-hydrogen"
     embedding_model: str = "gemini-embedding-2"
