@@ -8,3 +8,15 @@ data/documents/*
 !data/documents/.gitkeep
 *.tmp
 *.log
+
+# Additional protection for credentials and local files
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.db
+*.log

@@ -27,7 +27,7 @@ def precision_at_k(retrieved, relevant, k):
 
 
 def recall_at_k(retrieved, relevant, k):
-    if not relevant:
+    if k <= 0 or not relevant:
         return 0.0
     top = _unique(retrieved)[:k]
     return sum(x in relevant for x in top) / len(relevant)
@@ -41,11 +41,13 @@ def reciprocal_rank(retrieved, relevant):
 
 
 def hit_rate_at_k(retrieved, relevant, k):
+    if k <= 0:
+        return 0.0
     return float(any(x in relevant for x in _unique(retrieved)[:k]))
 
 
 def ndcg_at_k(retrieved, relevant, k):
-    if not relevant:
+    if k <= 0 or not relevant:
         return 0.0
     top = _unique(retrieved)[:k]
     dcg = sum(1.0 / math.log2(i + 2) for i, x in enumerate(top) if x in relevant)

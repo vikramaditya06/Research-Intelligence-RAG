@@ -19,6 +19,30 @@ def verify_evidence_spans(sources: list[dict]):
     return failures
 
 
+def verify_citations_deterministic(answer: str, sources: list[dict]):
+    """Validate citation IDs and source-span integrity without an LLM call.
+
+    This deliberately does not claim semantic claim support; that requires the
+    optional LLM audit. It is useful in free-tier mode and retrieval-only tests.
+    """
+    valid_ids = {f"S{i+1}" for i in range(len(sources))}
+    cited = citation_ids(answer)
+    invalid = sorted(cited - valid_ids)
+    span_failures = verify_evidence_spans(sources)
+    has_citations = bool(cited)
+    valid = bool(answer.strip()) and bool(sources) and has_citations and not invalid and not span_failures
+    return {
+        "valid": valid,
+        "status": "deterministic_only",
+        "semantic_audit": "not_run",
+        "cited": sorted(cited),
+        "invalid": invalid,
+        "evidence_span_failures": span_failures,
+        "citation_completeness": None,
+        "support_rate": None,
+    }
+
+
 def _audit_result_is_valid(data, valid_ids):
     if not isinstance(data, dict) or not isinstance(data.get("claims"), list) or not data["claims"]:
         return False, []
@@ -59,11 +83,19 @@ def verify_citations(answer: str, sources: list[dict]):
             raise ValueError("Malformed or unsafe citation audit")
         supported = sum(bool(c.get("supported")) for c in factual)
         cited_claims = sum(bool(c.get("citations")) for c in factual)
-        valid = all(bool(c.get("supported")) and bool(c.get("citations")) for c in factual)
+        claim_citations = {citation for claim in factual for citation in claim["citations"]}
+        # Prevent a malformed or overly permissive audit response from
+        # attributing support to citations that the answer never actually uses.
+        citations_match_answer = claim_citations == cited
+        valid = (
+            citations_match_answer
+            and all(bool(c.get("supported")) and bool(c.get("citations")) for c in factual)
+        )
         return {"valid": valid, "cited": sorted(cited), "invalid": invalid,
                 "evidence_span_failures": span_failures, "claims": factual,
                 "citation_completeness": cited_claims / len(factual),
-                "support_rate": supported / len(factual)}
+                "support_rate": supported / len(factual),
+                "claim_citations_match_answer": citations_match_answer}
     except Exception as exc:
         return {"valid": False, "cited": sorted(cited), "invalid": invalid,
                 "evidence_span_failures": span_failures, "claims": [],

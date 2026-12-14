@@ -9,7 +9,6 @@ branch_labels = None
 depends_on = None
 
 def upgrade():
-    print(">>> 0001_INITIAL UPGRADE IS RUNNING <<<")
     op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     op.create_table("documents",
         sa.Column("id", sa.String(36), primary_key=True), sa.Column("filename", sa.String(500), nullable=False),

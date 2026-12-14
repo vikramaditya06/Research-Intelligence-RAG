@@ -1,10 +1,36 @@
 from pathlib import Path
+import hashlib
 
 from sqlalchemy import select, update
 
 from app.core.logging import logger
-from app.db.models import Document
 from app.core.config import settings
+
+
+def _file_matches_sha256(path: Path, expected_hash: str) -> bool:
+    """Compare a file's full SHA-256 with a known content hash."""
+    expected = str(expected_hash or "").lower()
+    if len(expected) != 64 or any(ch not in "0123456789abcdef" for ch in expected):
+        return False
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+    except OSError:
+        return False
+    return digest.hexdigest() == expected
+
+
+def _is_application_owned_pdf(path: Path) -> bool:
+    """Recognize only full-SHA256 content-addressed PDFs we create.
+
+    The filename prefix alone is insufficient: a user's own PDF could happen
+    to start with hexadecimal characters. Verifying the complete content hash
+    avoids treating unrelated files as disposable application orphans.
+    """
+    prefix, separator, _name = path.name.partition("_")
+    return bool(separator and _file_matches_sha256(path, prefix))
 
 
 def reconcile_document_storage(db) -> dict[str, int]:
@@ -14,6 +40,8 @@ def reconcile_document_storage(db) -> dict[str, int]:
     On startup, finish that rename when possible. Orphan staging files that
     have no corresponding committed document are removed.
     """
+    from app.db.models import Document
+
     data_dir = Path(settings.data_dir)
     repaired = 0
     removed_orphans = 0
@@ -27,11 +55,28 @@ def reconcile_document_storage(db) -> dict[str, int]:
         current = Path(doc.path)
         if not current.name.startswith(f".{doc.file_hash}_") or not current.name.endswith(".uploading"):
             continue
-        final_path = data_dir / f"{doc.file_hash[:16]}_{doc.filename}"
+        final_path = data_dir / f"{doc.file_hash}_{doc.filename}"
         try:
             if final_path.exists():
+                # A previous attempt may have written the destination but
+                # crashed before updating the DB. Only trust it when its full
+                # content hash matches the document's content-addressed name.
+                if not _file_matches_sha256(final_path, doc.file_hash):
+                    logger.error(
+                        "Refusing to reconcile document %s: destination exists but its SHA-256 does not match document hash",
+                        doc.id,
+                    )
+                    continue
                 current.unlink(missing_ok=True)
             else:
+                # The staging file's name was derived from the upload hash,
+                # but verify its bytes before promoting it after a crash.
+                if not _file_matches_sha256(current, doc.file_hash):
+                    logger.error(
+                        "Refusing to promote staging file for document %s: SHA-256 does not match document hash",
+                        doc.id,
+                    )
+                    continue
                 current.replace(final_path)
             db.execute(update(Document).where(Document.id == doc.id).values(path=str(final_path)))
             db.commit()
@@ -72,12 +117,10 @@ def reconcile_document_storage(db) -> dict[str, int]:
     for pdf in data_dir.iterdir():
         if not pdf.is_file() or pdf.suffix.lower() != ".pdf":
             continue
-        # Only delete files produced by this application.  User-managed PDFs
-        # placed in the directory are not implicitly application-owned.
-        prefix = pdf.name.split("_", 1)[0]
-        if len(prefix) != 16 or any(ch not in "0123456789abcdef" for ch in prefix.lower()):
-            continue
-        if pdf.resolve() in by_path:
+        # Only delete content-addressed PDFs whose complete SHA-256 matches
+        # the filename. Arbitrary user-managed PDFs are never inferred to be
+        # application-owned based on a short hexadecimal prefix alone.
+        if pdf.resolve() in by_path or not _is_application_owned_pdf(pdf):
             continue
         try:
             pdf.unlink(missing_ok=True)

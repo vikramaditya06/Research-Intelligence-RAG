@@ -26,3 +26,12 @@ def test_query_rejects_blank_question_at_route_boundary():
 def test_query_rejects_inverted_year_range():
     with pytest.raises(Exception, match="year_from must be less than or equal to year_to"):
         QueryRequest(question="What happened?", year_from=2025, year_to=2020)
+
+
+def test_query_route_passes_retrieval_only_flag():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/api/routes.py").read_text(encoding="utf-8")
+    assert "req.retrieval_only" in source
+    assert "except ProviderQuotaExhausted as exc" in source
+    assert "HTTPException(429, str(exc))" in source

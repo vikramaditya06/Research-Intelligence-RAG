@@ -1,5 +1,6 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from fastapi import HTTPException
 from app.core.config import settings
 
 # Keep imports of API schemas and models usable in lightweight environments
@@ -22,9 +23,12 @@ class Base(DeclarativeBase):
 
 def get_db():
     if engine is None:
-        raise RuntimeError(
-            "Database driver is unavailable. Install project dependencies with "
-            "'pip install -r requirements.txt'."
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Database driver is unavailable. Install project dependencies "
+                "with 'pip install -r requirements.txt'."
+            ),
         ) from _engine_error
     db = SessionLocal()
     try:

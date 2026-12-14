@@ -26,11 +26,40 @@ class ChunkRecord:
 
 _HEADING_RE = re.compile(r"^(?:(?:\d+(?:\.\d+)*\.?)\s+)?[A-Z][A-Za-z0-9 ,:/&()'\-–—.]{2,100}$")
 _ABBREVIATIONS = {"e.g.", "i.e.", "etc.", "et al.", "fig.", "eq.", "dr.", "mr.", "mrs.", "ms.", "prof.", "vs.", "no.", "u.s.", "u.k."}
+# Deliberately case-sensitive for "Question"/"QUESTION" so that an ordinary
+# reference such as "the question 42 is discussed below" is not mistaken for
+# the start of a new Q&A record.  The pattern supports common exported-PDF
+# forms such as "Question 12", "QUESTION 12:" and "Q12.".
+_QUESTION_MARKER_RE = re.compile(
+    r"(?<![A-Za-z])(?:Question|QUESTION|Q\.?)\s*#?\s*(\d{1,4})(?=\b|\s*[:.)-])"
+)
+# Some PDFs split or corrupt a question heading at a page boundary (for example,
+# ``Question &`` at the end of one page followed by ``Answer for question 8``
+# at the start of the next). Use the answer label as a fallback boundary only
+# when a valid question heading/prompt for that number is absent.
+_ANSWER_QUESTION_MARKER_RE = re.compile(
+    r"(?<![A-Za-z])Answer\s+for\s+question\s*#?\s*(\d{1,4})(?=\b|\s*[:.)-])",
+    re.IGNORECASE,
+)
+# Common question banks also number prompts as "42. What is ...?" or
+# "42) Explain ..." without spelling out the word Question. Match only at a
+# physical extracted line start and require a question-like lead verb to avoid
+# treating numbered headings, years, citations, or ordinary lists as Q&A.
+_NUMBERED_QUESTION_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(\d{1,3})[.)-]\s+(?="
+    r"(?:what|why|how|when|where|who|which|define|describe|explain|compare|"
+    r"differentiate|list|state|write|discuss|give|mention|tell|illustrate|"
+    r"elaborate|identify|derive|calculate|show|prove)\b)"
+)
 
 
 def is_heading(line: str) -> bool:
     s = re.sub(r"\s+", " ", line.strip())
     if not s or len(s) > 110 or len(s.split()) > 14 or s.endswith((".", ",", ";", ":")):
+        return False
+    # A numbered interview question is content, not a section heading.  Treat
+    # it as a Q&A boundary later so the question and its answer stay together.
+    if _QUESTION_MARKER_RE.match(s):
         return False
     if not _HEADING_RE.match(s):
         return False
@@ -103,6 +132,72 @@ def _relative_page_ranges(page_ranges, start, end, text_length):
     return ranges
 
 
+def _question_answer_spans(text: str):
+    """Return numbered Q&A spans, recovering damaged question headings.
+
+    Primary boundaries are explicit ``Question N`` / ``Q.N`` headings and
+    numbered question prompts.  If a PDF loses a heading at a page boundary,
+    ``Answer for question N`` is used as a fallback boundary for that number.
+    Explicit question headings always win over their corresponding answer
+    labels, so a normal Q&A record is never split into two records.
+
+    The detector activates only for at least two unique, monotonically
+    increasing question numbers. Coordinates refer to the original text.
+    """
+    candidates: dict[int, list[tuple[int, str]]] = {}
+
+    for match in _QUESTION_MARKER_RE.finditer(text):
+        number = int(match.group(1))
+        candidates.setdefault(number, []).append((match.start(), "question_heading"))
+
+    for match in _NUMBERED_QUESTION_LINE_RE.finditer(text):
+        number = int(match.group(1))
+        candidates.setdefault(number, []).append((match.start(), "numbered_prompt"))
+
+    for match in _ANSWER_QUESTION_MARKER_RE.finditer(text):
+        number = int(match.group(1))
+        candidates.setdefault(number, []).append((match.start(), "answer_fallback"))
+
+    if len(candidates) < 2:
+        return []
+
+    # Prefer actual question/prompt headings. Only fall back to the answer
+    # label where the PDF did not yield a usable heading for that question.
+    selected = []
+    for number, options in candidates.items():
+        primary = [item for item in options if item[1] != "answer_fallback"]
+        selected.append((min(primary or options, key=lambda item: item[0])[0], number,
+                         min(primary or options, key=lambda item: item[0])[1]))
+    selected.sort(key=lambda item: item[0])
+
+    numbers = [item[1] for item in selected]
+    if len(set(numbers)) != len(numbers) or any(
+        right <= left for left, right in zip(numbers, numbers[1:])
+    ):
+        return []
+
+    spans = []
+    first_start = selected[0][0]
+    prefix = text[:first_start]
+    if prefix.strip():
+        # Preserve introductory text before the first numbered question.
+        spans.append((0, first_start, None))
+
+    for index, (start, number, _kind) in enumerate(selected):
+        end = selected[index + 1][0] if index + 1 < len(selected) else len(text)
+        # When a question heading was visibly damaged (e.g. ``Question &``),
+        # trim that orphaned fragment from the preceding answer. The answer
+        # label for the next number is the reliable boundary in this case.
+        if index + 1 < len(selected) and selected[index + 1][2] == "answer_fallback":
+            dangling = re.search(r"(?i)\bQuestion\s*[&:#]?\s*$", text[start:end])
+            if dangling:
+                end = start + dangling.start()
+        if text[start:end].strip():
+            spans.append((start, end, number))
+
+    return spans if len(spans) >= 2 else []
+
+
 def _section_records(pages):
     current_section = "Unknown"
     lines = []
@@ -135,8 +230,11 @@ def _build_section_text(lines):
                 pieces.append("\n")
                 pos += 1
             continue
+        # Preserve physical line boundaries from PDF extraction. This makes
+        # list/question structure recoverable while sentence chunking remains
+        # whitespace tolerant and page offsets stay deterministic.
         if not first and pieces and pieces[-1] != "\n":
-            pieces.append(" ")
+            pieces.append("\n")
             pos += 1
         start = pos
         pieces.append(line)
@@ -147,13 +245,38 @@ def _build_section_text(lines):
 
 
 def _split_by_words(text: str, start: int, end: int, size: int, overlap: int):
-    result = []
+    """Split a span at word boundaries, hard-splitting oversized tokens.
+
+    Character limits are strict: URLs, hashes, minified text and other tokens
+    without whitespace cannot create an oversized parent or child chunk.
+    """
+    if size <= 0 or overlap < 0 or overlap >= size:
+        raise ValueError("size must be positive and overlap must be smaller than size")
+
     words = [(w, a, b) for w, a, b in _word_spans(text) if a >= start and b <= end]
     if not words:
-        return result
+        return []
+
+    result = []
     i = 0
     while i < len(words):
-        chunk_start = words[i][1]
+        word, word_start, word_end = words[i]
+
+        # A single unbroken token can exceed the limit. Split only that token,
+        # retaining the configured overlap and ensuring forward progress.
+        if word_end - word_start > size:
+            segment_start = word_start
+            step = size - overlap
+            while segment_start < word_end:
+                segment_end = min(word_end, segment_start + size)
+                result.append((text[segment_start:segment_end], segment_start, segment_end))
+                if segment_end == word_end:
+                    break
+                segment_start += step
+            i += 1
+            continue
+
+        chunk_start = word_start
         j = i
         while j + 1 < len(words) and words[j + 1][2] - chunk_start <= size:
             j += 1
@@ -161,11 +284,13 @@ def _split_by_words(text: str, start: int, end: int, size: int, overlap: int):
         result.append((text[chunk_start:chunk_end].strip(), chunk_start, chunk_end))
         if chunk_end >= end:
             break
+
         target = max(chunk_start + 1, chunk_end - overlap)
         next_i = i + 1
         while next_i < len(words) and words[next_i][1] < target:
             next_i += 1
         i = max(i + 1, next_i)
+
     return result
 
 
@@ -248,29 +373,54 @@ def chunk_pages(pages: list[dict], parent_size: int = 1800, child_size: int = 90
         text, page_ranges = _build_section_text(lines)
         if not text:
             continue
-        for parent_text, ps, pe, start, end, parent_page_ranges in _make_parents(text, page_ranges, section, parent_size):
-            parent_id = str(uuid.uuid4())
-            parent_metadata = {
-                "section": section,
-                "page_start": ps,
-                "page_end": pe,
-                # Coordinates are relative to parent_text.
-                "parent_page_ranges": [[p, a, b] for p, a, b in parent_page_ranges],
-            }
-            parents.append(ParentRecord(parent_id, parent_text, ps, pe, section, parent_metadata))
-            for piece, cps, cpe, cstart, cend in _child_chunks(parent_text, parent_page_ranges, child_size, overlap):
-                child_ranges = _relative_page_ranges(parent_page_ranges, cstart, cend, cend - cstart)
-                children.append(ChunkRecord(
-                    piece, cps, cps, cpe, section, parent_id,
-                    {
+        qa_spans = _question_answer_spans(text)
+        if qa_spans:
+            units = []
+            for unit_start, unit_end, question_number in qa_spans:
+                unit_text = text[unit_start:unit_end]
+                unit_ranges = _relative_page_ranges(
+                    page_ranges, unit_start, unit_end, unit_end - unit_start
+                )
+                units.append((unit_text, unit_ranges, question_number, "question_answer"))
+        else:
+            units = [(text, page_ranges, None, "section_aware")]
+
+        for unit_text, unit_page_ranges, question_number, strategy in units:
+            for parent_text, ps, pe, start, end, parent_page_ranges in _make_parents(
+                unit_text, unit_page_ranges, section, parent_size
+            ):
+                parent_id = str(uuid.uuid4())
+                parent_metadata = {
+                    "section": section,
+                    "page_start": ps,
+                    "page_end": pe,
+                    "chunking_strategy": strategy,
+                    # Coordinates are relative to parent_text.
+                    "parent_page_ranges": [[p, a, b] for p, a, b in parent_page_ranges],
+                }
+                if question_number is not None:
+                    parent_metadata["question_number"] = question_number
+                parents.append(ParentRecord(parent_id, parent_text, ps, pe, section, parent_metadata))
+                for piece, cps, cpe, cstart, cend in _child_chunks(
+                    parent_text, parent_page_ranges, child_size, overlap
+                ):
+                    child_ranges = _relative_page_ranges(
+                        parent_page_ranges, cstart, cend, cend - cstart
+                    )
+                    child_metadata = {
                         "page": cps,
                         "page_start": cps,
                         "page_end": cpe,
                         "section": section,
                         "parent_page_start": ps,
                         "parent_page_end": pe,
+                        "chunking_strategy": strategy,
                         # Coordinates are relative to this child chunk's text.
                         "child_page_ranges": [[p, a, b] for p, a, b in child_ranges],
-                    },
-                ))
+                    }
+                    if question_number is not None:
+                        child_metadata["question_number"] = question_number
+                    children.append(ChunkRecord(
+                        piece, cps, cps, cpe, section, parent_id, child_metadata
+                    ))
     return parents, children

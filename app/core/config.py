@@ -1,15 +1,17 @@
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://rag:rag@localhost:5432/research_rag"
     openai_api_key: str = ""
+    gemini_api_key: str = ""
     openai_base_url: str | None = None
-    llm_model: str = "gpt-4.1-mini"
-    embedding_model: str = "text-embedding-3-small"
+    llm_model: str = "gemini-4-hydrogen"
+    embedding_model: str = "gemini-embedding-2"
     embedding_dimension: int = 1536
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    enable_reranker: bool = True
     chunk_size: int = 900
     chunk_overlap: int = 120
     parent_size: int = 1800
@@ -23,9 +25,48 @@ class Settings(BaseSettings):
     data_dir: str = "data/documents"
     enable_ocr: bool = False
     ocr_min_chars: int = 80
-    enable_multi_query: bool = True
-    enable_compression: bool = True
-    enable_citation_audit: bool = True
+    ocr_max_pixels: int = 20_000_000
+    ocr_timeout_seconds: int = 30
+    # Free-tier-friendly defaults: one mandatory answer-generation call per query.
+    # Expensive optional chat stages can be enabled explicitly when desired.
+    enable_multi_query: bool = False
+    enable_compression: bool = False
+    enable_citation_audit: bool = False
+    gemini_free_tier_mode: bool = True
+    llm_timeout_seconds: int = 45
+    llm_max_attempts: int = 2
+
+    @property
+    def api_key(self) -> str:
+        """Return the configured OpenAI-compatible provider key."""
+        return self.openai_api_key or self.gemini_api_key
+
+    @field_validator(
+        "chunk_size", "parent_size", "top_k_vector", "top_k_bm25",
+        "retrieval_candidate_k", "embedding_batch_size", "max_upload_bytes", "max_pages",
+        "default_top_k", "ocr_max_pixels", "ocr_timeout_seconds",
+        "llm_timeout_seconds", "llm_max_attempts",
+    )
+    @classmethod
+    def validate_positive_settings(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("This setting must be greater than zero")
+        return value
+
+    @field_validator("chunk_overlap", "ocr_min_chars")
+    @classmethod
+    def validate_non_negative_settings(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("This setting cannot be negative")
+        return value
+
+    @model_validator(mode="after")
+    def validate_chunk_configuration(self):
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE")
+        if self.parent_size < self.chunk_size:
+            raise ValueError("PARENT_SIZE must be greater than or equal to CHUNK_SIZE")
+        return self
 
     @field_validator("embedding_dimension")
     @classmethod
@@ -37,7 +78,7 @@ class Settings(BaseSettings):
             raise ValueError("EMBEDDING_DIMENSION must be 1536 for the current database schema")
         return value
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", populate_by_name=True)
 
 
 settings = Settings()

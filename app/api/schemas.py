@@ -10,6 +10,7 @@ class QueryRequest(BaseModel):
     document_ids: list[str] = Field(default_factory=list)
     top_k: int | None = Field(default=None, ge=1, le=20)
     use_hyde: bool = False
+    retrieval_only: bool = False
     year_from: int | None = Field(default=None, ge=1900, le=2100)
     year_to: int | None = Field(default=None, ge=1900, le=2100)
 

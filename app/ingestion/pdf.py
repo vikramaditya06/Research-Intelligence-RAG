@@ -1,5 +1,5 @@
 import re
-import fitz
+import pymupdf as fitz
 
 
 def _validate_open_document(doc, max_pages: int | None = None) -> int:
@@ -21,9 +21,12 @@ def _open_pdf_bytes(content: bytes):
         raise ValueError("Uploaded file is corrupt or unreadable as a PDF") from exc
 
 
-def _metadata(doc):
+def _metadata(doc, first_page_text: str | None = None):
     meta = doc.metadata or {}
-    first_text = doc[0].get_text("text")[:16000] if len(doc) else ""
+    # When forced OCR is selected, use the OCR text rather than a potentially
+    # incorrect hidden text layer for title/author/year/abstract/DOI parsing.
+    first_text = (first_page_text if first_page_text is not None else
+                  (doc[0].get_text("text")[:16000] if len(doc) else ""))[:16000]
     title = (meta.get("title") or "").strip() or None
     if not title and first_text:
         lines = [re.sub(r"\s+", " ", x).strip() for x in first_text.splitlines() if x.strip()]
@@ -64,15 +67,46 @@ def _metadata(doc):
 
 
 def _ocr_page(page):
+    """OCR one page with a hard raster-memory ceiling and subprocess timeout."""
+    import math
     import pytesseract
     from PIL import Image
-    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+    from app.core.config import settings
+
+    rect = page.rect
+    page_area = float(rect.width) * float(rect.height)
+    if not math.isfinite(page_area) or page_area <= 0:
+        raise ValueError("PDF page has invalid dimensions for OCR")
+
+    # PyMuPDF scales page points into pixels. Cap output pixels to avoid a
+    # decompression-bomb-style allocation from unusually large page bounds.
+    scale = min(2.0, math.sqrt(settings.ocr_max_pixels / page_area))
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("OCR raster scale is invalid")
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    if pix.width * pix.height > settings.ocr_max_pixels:
+        raise ValueError("OCR raster exceeds the configured pixel limit")
     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-    return pytesseract.image_to_string(img).strip()
+    return pytesseract.image_to_string(
+        img,
+        timeout=settings.ocr_timeout_seconds,
+    ).strip()
 
 
-def extract_pdf(path: str, enable_ocr: bool = False, ocr_min_chars: int = 80, max_pages: int | None = None):
-    """Open, validate, and extract a PDF in one document pass."""
+def extract_pdf(
+    path: str,
+    enable_ocr: bool = False,
+    ocr_min_chars: int = 80,
+    max_pages: int | None = None,
+    force_ocr: bool = False,
+):
+    """Open, validate, and extract a PDF in one document pass.
+
+    ``force_ocr`` is intended for diagnosis or deliberate re-indexing when a
+    PDF has a long but incorrect embedded text layer. Normal extraction keeps
+    the fast embedded-text-first behavior; forced OCR records both versions
+    and uses OCR text when it is available.
+    """
     try:
         with open(path, "rb") as fh:
             header = fh.read(1024)
@@ -84,24 +118,40 @@ def extract_pdf(path: str, enable_ocr: bool = False, ocr_min_chars: int = 80, ma
     except Exception as exc:
         raise ValueError("Uploaded file is corrupt or unreadable as a PDF") from exc
     try:
+        if doc.needs_pass or doc.is_encrypted:
+            raise ValueError("Password-protected PDFs are not supported")
         _validate_open_document(doc, max_pages)
         pages = []
         for page_no, page in enumerate(doc, start=1):
-            text = page.get_text("text").strip()
-            extracted_chars = len(text)
+            native_text = page.get_text("text").strip()
+            extracted_chars = len(native_text)
+            text = native_text
+            ocr_text = None
             ocr_used = False
+            ocr_attempted = bool(enable_ocr and (force_ocr or extracted_chars < ocr_min_chars))
             ocr_error = None
-            if enable_ocr and extracted_chars < ocr_min_chars:
+            if ocr_attempted:
                 try:
                     ocr_text = _ocr_page(page)
-                    if len(ocr_text) > len(text):
+                    if ocr_text and (force_ocr or len(ocr_text) > len(native_text)):
                         text = ocr_text
                         ocr_used = True
                 except Exception as exc:
                     ocr_error = type(exc).__name__
-            pages.append({"page": page_no, "text": text, "extracted_chars": extracted_chars,
-                          "ocr_used": ocr_used, "ocr_error": ocr_error, "has_text": bool(text)})
-        metadata = _metadata(doc)
+            pages.append({
+                "page": page_no,
+                "text": text,
+                "native_text": native_text,
+                "ocr_text": ocr_text,
+                "text_source": "ocr" if ocr_used else "embedded",
+                "extracted_chars": extracted_chars,
+                "ocr_attempted": ocr_attempted,
+                "ocr_used": ocr_used,
+                "ocr_error": ocr_error,
+                "has_text": bool(text),
+            })
+        first_page_text = pages[0]["text"] if pages else ""
+        metadata = _metadata(doc, first_page_text=first_page_text)
     finally:
         doc.close()
     return pages, metadata
